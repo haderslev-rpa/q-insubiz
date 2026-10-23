@@ -1599,55 +1599,279 @@ async def marker_dokument(
     oprettet_af: str | None = None,
     oprettet: str | None = None,
 ) -> str:
-    """Markér ét dokument og bekræft valgkontrollens synlige tilstand."""
-    normalized_document_name = _normalize_required_text(
-        name="dokument_navn",
-        value=dokument_navn,
+    """Finder og markerer ét entydigt dokument.
+
+    Dokumentrækkerne filtreres i denne rækkefølge:
+
+    1. Dokumenttitel.
+    2. Dokument-id, hvis id'et findes i rækkens HTML.
+    3. Oprettende bruger, hvis værdien er angivet.
+    4. Oprettelsestidspunkt, hvis værdien er angivet.
+
+    Funktionen vælger aldrig en tilfældig række. Hvis metadataene
+    ikke kan reducere resultatet til præcis én række, stoppes der
+    med en beskrivende fejl.
+    """
+    normalized_document_name = (
+        _normalize_required_text(
+            name="dokument_navn",
+            value=dokument_navn,
+        )
+    )
+
+    normalized_document_id = (
+        _normaliser_valgfrit_dokument_id(
+            value=dokument_id,
+            field_name="dokument_id",
+        )
+    )
+
+    normalized_oprettet_af = (
+        _normaliser_valgfri_dokumenttekst(
+            value=oprettet_af,
+            field_name="oprettet_af",
+        )
+    )
+
+    normalized_oprettet = (
+        _normaliser_valgfri_dokumenttekst(
+            value=oprettet,
+            field_name="oprettet",
+        )
     )
 
     documents = dokumentvaelger.locator(
         SkadeSelectors.DOKUMENTNAVN
     )
+
     await documents.first.wait_for(
         state="visible",
         timeout=TIMEOUT_MS,
     )
 
-    available_documents: list[tuple[Locator, str]] = []
+    kandidater: list[
+        tuple[
+            Locator,
+            Locator,
+            str,
+            str,
+            str,
+        ]
+    ] = []
 
-    for index in range(await documents.count()):
+    for index in range(
+        await documents.count()
+    ):
         document = documents.nth(index)
 
         if not await document.is_visible():
             continue
 
-        title = await document.get_attribute("title")
-        actual_name = (
-            title or await document.inner_text()
-        ).strip()
-
-        if actual_name:
-            available_documents.append(
-                (document, actual_name)
-            )
-
-    selected_document = _find_document_match(
-        documents=available_documents,
-        requested_name=normalized_document_name,
-    )
-
-    if selected_document is None:
-        raise RuntimeError(
-            f"Dokumentet {normalized_document_name!r} blev ikke fundet. "
-            "Tilgængelige dokumenter: "
-            f"{[name for _, name in available_documents]!r}."
+        title = await document.get_attribute(
+            "title"
         )
 
-    filename, actual_name = selected_document
-    row = filename.locator("xpath=ancestor::tr[1]")
+        actual_name = (
+            title
+            or await document.inner_text()
+        ).strip()
 
-    # Afgræns kontrollen til præcis den række, der har det fundne filnavn.
-    control = row.locator(".v-selection-control").first
+        if not actual_name:
+            continue
+
+        if not _dokumentnavn_matcher(
+            faktisk_navn=actual_name,
+            forventet_navn=(
+                normalized_document_name
+            ),
+        ):
+            continue
+
+        row = document.locator(
+            "xpath=ancestor::tr[1]"
+        )
+
+        await row.wait_for(
+            state="visible",
+            timeout=TIMEOUT_MS,
+        )
+
+        row_text = " ".join(
+            (
+                await row.inner_text()
+            ).strip().split()
+        )
+
+        try:
+            row_html = await row.evaluate(
+                "element => element.outerHTML"
+            )
+        except Exception:
+            row_html = ""
+
+        kandidater.append(
+            (
+                document,
+                row,
+                actual_name,
+                row_text,
+                str(row_html),
+            )
+        )
+
+    if not kandidater:
+        tilgaengelige_dokumenter = (
+            await hent_dokumentnavne(
+                dokumentvaelger=dokumentvaelger,
+            )
+        )
+
+        raise RuntimeError(
+            f"Dokumentet "
+            f"{normalized_document_name!r} "
+            "blev ikke fundet. "
+            "Tilgængelige dokumenter: "
+            f"{tilgaengelige_dokumenter!r}."
+        )
+
+    oprindeligt_antal = len(
+        kandidater
+    )
+
+    # Dokument-id bruges kun som filter, hvis id'et faktisk
+    # kan findes i en eller flere af kandidaternes HTML.
+    if normalized_document_id is not None:
+        id_kandidater = [
+            kandidat
+            for kandidat in kandidater
+            if _html_indeholder_dokument_id(
+                html=kandidat[4],
+                dokument_id=(
+                    normalized_document_id
+                ),
+            )
+        ]
+
+        if id_kandidater:
+            kandidater = id_kandidater
+
+            logger.info(
+                "Dokumentkandidater blev filtreret "
+                "via dokument-id. "
+                "Dokument-id: %s. "
+                "Resterende kandidater: %s.",
+                normalized_document_id,
+                len(kandidater),
+            )
+
+    if (
+        len(kandidater) > 1
+        and normalized_oprettet_af is not None
+    ):
+        bruger_kandidater = [
+            kandidat
+            for kandidat in kandidater
+            if _tekst_indeholder(
+                tekst=kandidat[3],
+                forventet=(
+                    normalized_oprettet_af
+                ),
+            )
+        ]
+
+        if bruger_kandidater:
+            kandidater = bruger_kandidater
+
+            logger.info(
+                "Dokumentkandidater blev filtreret "
+                "via oprettende bruger. "
+                "Oprettet af: %s. "
+                "Resterende kandidater: %s.",
+                normalized_oprettet_af,
+                len(kandidater),
+            )
+
+    if (
+        len(kandidater) > 1
+        and normalized_oprettet is not None
+    ):
+        tidsvarianter = (
+            _opret_dokumenttidspunkt_varianter(
+                value=normalized_oprettet,
+            )
+        )
+
+        tidspunkt_kandidater = [
+            kandidat
+            for kandidat in kandidater
+            if any(
+                _tekst_indeholder(
+                    tekst=kandidat[3],
+                    forventet=tidsvariant,
+                )
+                for tidsvariant in tidsvarianter
+            )
+        ]
+
+        if tidspunkt_kandidater:
+            kandidater = tidspunkt_kandidater
+
+            logger.info(
+                "Dokumentkandidater blev filtreret "
+                "via oprettelsestidspunkt. "
+                "API-tidspunkt: %s. "
+                "Resterende kandidater: %s.",
+                normalized_oprettet,
+                len(kandidater),
+            )
+
+    if len(kandidater) != 1:
+        raise RuntimeError(
+            "Dokumentet kunne ikke vælges entydigt "
+            "efter filtrering på titel og metadata. "
+            f"Inputtitel: "
+            f"{normalized_document_name!r}. "
+            f"Dokument-id: "
+            f"{normalized_document_id!r}. "
+            f"Oprettet af: "
+            f"{normalized_oprettet_af!r}. "
+            f"Oprettet: "
+            f"{normalized_oprettet!r}. "
+            f"Antal titelmatches før filtrering: "
+            f"{oprindeligt_antal}. "
+            f"Antal kandidater efter filtrering: "
+            f"{len(kandidater)}. "
+            "Kandidatnavne: "
+            f"{[
+                kandidat[2]
+                for kandidat in kandidater
+            ]!r}."
+        )
+
+    (
+        filename,
+        row,
+        actual_name,
+        row_text,
+        _,
+    ) = kandidater[0]
+
+    logger.info(
+        "Dokumentrække blev valgt entydigt. "
+        "Dokument: %s. "
+        "Dokument-id: %r. "
+        "Oprettet af: %r. "
+        "Oprettet: %r.",
+        actual_name,
+        normalized_document_id,
+        normalized_oprettet_af,
+        normalized_oprettet,
+    )
+
+    control = row.locator(
+        ".v-selection-control"
+    ).first
+
     wrapper = row.locator(
         SkadeSelectors.CHECKBOX_WRAPPER
     ).first
@@ -1656,39 +1880,199 @@ async def marker_dokument(
         state="visible",
         timeout=TIMEOUT_MS,
     )
+
     await wrapper.wait_for(
         state="visible",
         timeout=TIMEOUT_MS,
     )
 
-    # Vuetifys markerede tilstand på den synlige valgkontrol.
     marked_control = row.locator(
-        ".v-selection-control.v-selection-control--dirty"
+        ".v-selection-control"
+        ".v-selection-control--dirty"
     )
 
     if await marked_control.count() == 0:
-        # Ét klik på den synlige kontrol, ikke på det skjulte input
-        # og ikke efterfølgende klik på filnavn eller række.
-        await wrapper.click(timeout=TIMEOUT_MS)
+        await wrapper.click(
+            timeout=TIMEOUT_MS,
+        )
 
         try:
             await marked_control.wait_for(
                 state="visible",
                 timeout=TIMEOUT_MS,
             )
+
         except PlaywrightTimeoutError as error:
             raise RuntimeError(
-                "Dokumentet blev fundet, men valgkontrollen viste "
-                "ikke en bekræftet markering efter klik. "
+                "Dokumentet blev fundet entydigt, "
+                "men valgkontrollen viste ikke en "
+                "bekræftet markering efter klik. "
                 "Vedhæft er derfor ikke klikket. "
-                f"Dokument: {actual_name!r}."
+                f"Dokument: {actual_name!r}. "
+                f"Dokument-id: "
+                f"{normalized_document_id!r}."
             ) from error
 
     logger.info(
-        "Synlig dokumentmarkering bekræftet: %s.",
+        "Synlig dokumentmarkering bekræftet. "
+        "Dokument: %s. Dokument-id: %r.",
         actual_name,
+        normalized_document_id,
     )
+
     return actual_name
+
+def _dokumentnavn_matcher(
+    *,
+    faktisk_navn: str,
+    forventet_navn: str,
+) -> bool:
+    """Kontrollerer dokumenttitel med og uden filendelse."""
+    faktisk_fuldt_navn = (
+        _normalize_document_name(
+            faktisk_navn,
+            remove_extension=False,
+        )
+    )
+
+    forventet_fuldt_navn = (
+        _normalize_document_name(
+            forventet_navn,
+            remove_extension=False,
+        )
+    )
+
+    faktisk_titel = (
+        _normalize_document_name(
+            faktisk_navn,
+            remove_extension=True,
+        )
+    )
+
+    forventet_titel = (
+        _normalize_document_name(
+            forventet_navn,
+            remove_extension=True,
+        )
+    )
+
+    return (
+        faktisk_fuldt_navn
+        == forventet_fuldt_navn
+        or faktisk_titel
+        == forventet_titel
+        or faktisk_titel.startswith(
+            forventet_titel
+        )
+    )
+
+
+def _html_indeholder_dokument_id(
+    *,
+    html: str,
+    dokument_id: int,
+) -> bool:
+    """Finder dokument-id som en selvstændig værdi i HTML."""
+    if not isinstance(html, str):
+        return False
+
+    pattern = re.compile(
+        rf"(?<!\d)"
+        rf"{re.escape(str(dokument_id))}"
+        rf"(?!\d)"
+    )
+
+    return bool(
+        pattern.search(html)
+    )
+
+
+def _tekst_indeholder(
+    *,
+    tekst: str,
+    forventet: str,
+) -> bool:
+    """Sammenligner normaliseret rækketekst."""
+    normaliseret_tekst = " ".join(
+        str(tekst).strip().split()
+    ).casefold()
+
+    normaliseret_forventet = " ".join(
+        str(forventet).strip().split()
+    ).casefold()
+
+    return (
+        normaliseret_forventet
+        in normaliseret_tekst
+    )
+
+
+def _opret_dokumenttidspunkt_varianter(
+    *,
+    value: str,
+) -> tuple[str, ...]:
+    """Konverterer API-tidspunktet til kendte UI-formater.
+
+    Eksempel:
+
+        2026-10-20T07:52:00
+
+    bliver blandt andet til:
+
+        20-10-2026 07:52
+        20-10-2026 07:52:00
+        20/10/2026 07:52
+    """
+    normalized_value = " ".join(
+        value.strip().split()
+    )
+
+    iso_value = normalized_value
+
+    if iso_value.endswith(
+        ("Z", "z")
+    ):
+        iso_value = (
+            iso_value[:-1]
+            + "+00:00"
+        )
+
+    try:
+        tidspunkt = datetime.fromisoformat(
+            iso_value
+        )
+
+    except ValueError as error:
+        raise ValueError(
+            "Dokumentets oprettelsestidspunkt "
+            "har et ugyldigt ISO-format. "
+            f"Modtog: {value!r}."
+        ) from error
+
+    varianter = {
+        normalized_value,
+        tidspunkt.isoformat(),
+        tidspunkt.strftime(
+            "%d-%m-%Y %H:%M"
+        ),
+        tidspunkt.strftime(
+            "%d-%m-%Y %H:%M:%S"
+        ),
+        tidspunkt.strftime(
+            "%d/%m/%Y %H:%M"
+        ),
+        tidspunkt.strftime(
+            "%d.%m.%Y %H:%M"
+        ),
+    }
+
+    return tuple(
+        sorted(
+            varianter,
+            key=len,
+            reverse=True,
+        )
+    )
 
 async def page_wait_for_checkbox(*, checkbox: Locator) -> None:
     """Venter på, at dokumentcheckboxen bliver markeret."""
