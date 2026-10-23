@@ -88,6 +88,7 @@ def _med_recorder_fejlscreenshot(navn: str):
 
 SKADER_LISTE_ENDPOINT = "/ImportExport/ExportIncidents"
 GET_INCIDENT_BY_ID_ENDPOINT = "/IncidentHandling/GetIncidentById"
+GET_DIRECTORY_ENDPOINT = "/IncidentHandling/getDirectory"
 UPDATE_INCIDENT_FIELDS_ENDPOINT = "/IncidentHandling/UpdateIncidentFields"
 CREATE_COMMENT_ENDPOINT = "/IncidentHandling/CreateComment"
 VALIDATE_INCIDENT_FOR_SEND_TO_EASY_ENDPOINT = (
@@ -212,6 +213,83 @@ async def hent_skade_via_id(
             "GetIncidentById returnerede et tomt svar. "
             f"Skade-id: {normalized_skade_id}."
         )
+    return response
+
+
+async def hent_skadens_dokumenter(
+    api_client: InsubizApiClient,
+    skade_id: int | str,
+    *,
+    directory_id: int | str = 0,
+) -> list[dict[str, Any]] | dict[str, Any]:
+    """Henter dokumenter og mapper fra fanen Dokumenter på en skade."""
+    if api_client is None:
+        raise TypeError("api_client må ikke være None.")
+
+    normalized_skade_id = _normalize_skade_id(skade_id)
+
+    if directory_id is None:
+        raise ValueError("directory_id må ikke være None.")
+    if isinstance(directory_id, bool):
+        raise TypeError(
+            "directory_id skal være et heltal og må ikke være bool."
+        )
+    if isinstance(directory_id, str) and not directory_id.strip():
+        raise ValueError("directory_id må ikke være blank.")
+
+    try:
+        normalized_directory_id = int(directory_id)
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            "directory_id skal være et heltal eller tekst med et heltal."
+        ) from error
+
+    if normalized_directory_id < 0:
+        raise ValueError("directory_id må ikke være negativ.")
+
+    try:
+        response = await api_client.get(
+            endpoint=GET_DIRECTORY_ENDPOINT,
+            params={
+                "IncidentId": normalized_skade_id,
+                "directoryId": normalized_directory_id,
+            },
+        )
+    except Exception as error:
+        logger.exception(
+            "Dokumenterne kunne ikke hentes fra Insubiz. "
+            "Skade-id: %s. Directory-id: %s.",
+            normalized_skade_id,
+            normalized_directory_id,
+        )
+        raise RuntimeError(
+            "Dokumenterne kunne ikke hentes fra Insubiz. "
+            f"Skade-id: {normalized_skade_id}. "
+            f"Directory-id: {normalized_directory_id}."
+        ) from error
+
+    if response is None:
+        raise RuntimeError(
+            "getDirectory returnerede intet svar. "
+            f"Skade-id: {normalized_skade_id}. "
+            f"Directory-id: {normalized_directory_id}."
+        )
+
+    if not isinstance(response, (list, dict)):
+        raise TypeError(
+            "getDirectory returnerede et uventet format. "
+            "Forventede en liste eller dictionary, men modtog "
+            f"{type(response).__name__}."
+        )
+
+    logger.info(
+        "Dokumentmappen blev hentet fra Insubiz. "
+        "Skade-id: %s. Directory-id: %s. Svartype: %s.",
+        normalized_skade_id,
+        normalized_directory_id,
+        type(response).__name__,
+    )
+
     return response
 
 
@@ -1750,6 +1828,7 @@ __all__ = [
     "gem_dokument_fra_skabelon",
     "hent_dokumentnavne",
     "hent_skade_via_id",
+    "hent_skadens_dokumenter",
     "klik_paa_skade",
     "marker_dokument",
     "opdater_skade_status",
