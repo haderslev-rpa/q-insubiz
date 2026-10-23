@@ -939,6 +939,9 @@ async def download_easy_rapport_og_gem_i_mappe(
 
 
 @_med_recorder_fejlscreenshot("fejl_send_digital_post")
+@_med_recorder_fejlscreenshot(
+    "fejl_send_digital_post"
+)
 async def send_digital_post(
     page: Page,
     *,
@@ -947,18 +950,121 @@ async def send_digital_post(
     forsendelsestype: str,
     hoveddokument_navn: str,
     bilag_navn: str,
+    hoveddokument_id: int | None = None,
+    bilag_id: int | None = None,
+    hoveddokument_oprettet_af: str | None = None,
+    bilag_oprettet_af: str | None = None,
+    hoveddokument_oprettet: str | None = None,
+    bilag_oprettet: str | None = None,
     test: bool = False,
     recorder: PlaywrightRunRecorder | None = None,
 ) -> dict[str, Any]:
-    """Udfylder digital post, vedhæfter dokumenterne og sender.
+    """Udfylder Digital Post, vedhæfter dokumenterne og sender.
 
     Når test er True, udfyldes og kontrolleres formularen,
-    men Send-knappen bliver ikke klikket. Standardværdien
-    er False, så funktionen sender som udgangspunkt.
-    recorder bruges til fejlscreenshots med always=True.
+    men Send-knappen bliver ikke klikket.
+
+    Dokumentmetadata bruges til at skelne mellem flere dokumenter
+    med samme titel.
+
+    Args:
+        page:
+            Den aktive Playwright-side.
+
+        cpr_nummer:
+            Modtagerens CPR-nummer.
+
+        dokumenttitel:
+            Digital Post-forsendelsens titel.
+
+        forsendelsestype:
+            Forsendelsestypen i Digital Post-dialogen.
+
+        hoveddokument_navn:
+            Titlen på hoveddokumentet.
+
+        bilag_navn:
+            Titlen på bilaget.
+
+        hoveddokument_id:
+            Hoveddokumentets unikke Insubiz-id.
+
+        bilag_id:
+            Bilagets unikke Insubiz-id.
+
+        hoveddokument_oprettet_af:
+            Værdien fra hoveddokumentets createdBy.name.
+
+        bilag_oprettet_af:
+            Værdien fra bilagets createdBy.name.
+
+        hoveddokument_oprettet:
+            Hoveddokumentets created-tidspunkt fra Insubiz.
+
+        bilag_oprettet:
+            Bilagets created-tidspunkt fra Insubiz.
+
+        test:
+            Hvis True, klikkes der ikke på den afsluttende Send-knap.
+
+        recorder:
+            Valgfri recorder til fejlscreenshots.
+
+    Returns:
+        Et dictionary med de udfyldte værdier, de faktisk
+        vedhæftede dokumentnavne og dokumentmetadata.
     """
     if not isinstance(test, bool):
-        raise TypeError("test skal være True eller False.")
+        raise TypeError(
+            "test skal være True eller False."
+        )
+
+    normalized_hoveddokument_id = (
+        _normaliser_valgfrit_dokument_id(
+            value=hoveddokument_id,
+            field_name="hoveddokument_id",
+        )
+    )
+
+    normalized_bilag_id = (
+        _normaliser_valgfrit_dokument_id(
+            value=bilag_id,
+            field_name="bilag_id",
+        )
+    )
+
+    normalized_hoveddokument_oprettet_af = (
+        _normaliser_valgfri_dokumenttekst(
+            value=hoveddokument_oprettet_af,
+            field_name=(
+                "hoveddokument_oprettet_af"
+            ),
+        )
+    )
+
+    normalized_bilag_oprettet_af = (
+        _normaliser_valgfri_dokumenttekst(
+            value=bilag_oprettet_af,
+            field_name="bilag_oprettet_af",
+        )
+    )
+
+    normalized_hoveddokument_oprettet = (
+        _normaliser_valgfri_dokumenttekst(
+            value=hoveddokument_oprettet,
+            field_name=(
+                "hoveddokument_oprettet"
+            ),
+        )
+    )
+
+    normalized_bilag_oprettet = (
+        _normaliser_valgfri_dokumenttekst(
+            value=bilag_oprettet,
+            field_name="bilag_oprettet",
+        )
+    )
+
     values = {
         "cpr_nummer": _normalize_required_text(
             name="cpr_nummer",
@@ -968,83 +1074,218 @@ async def send_digital_post(
             name="dokumenttitel",
             value=dokumenttitel,
         ),
-        "forsendelsestype": _normalize_required_text(
-            name="forsendelsestype",
-            value=forsendelsestype,
+        "forsendelsestype": (
+            _normalize_required_text(
+                name="forsendelsestype",
+                value=forsendelsestype,
+            )
         ),
-        "hoveddokument": _normalize_required_text(
-            name="hoveddokument_navn",
-            value=hoveddokument_navn,
+        "hoveddokument": (
+            _normalize_required_text(
+                name="hoveddokument_navn",
+                value=hoveddokument_navn,
+            )
         ),
         "bilag": _normalize_required_text(
             name="bilag_navn",
             value=bilag_navn,
         ),
     }
+
     dialog = await _aabn_send_digital_post_dialog(
         page=page,
         recorder=recorder,
     )
+
     await _fill_and_verify(
-        field=dialog.locator(SkadeSelectors.CPR_INPUT).first,
+        field=dialog.locator(
+            SkadeSelectors.CPR_INPUT
+        ).first,
         value=values["cpr_nummer"],
         field_name="CPR-nummer",
     )
+
     await _fill_and_verify(
-        field=dialog.locator(SkadeSelectors.DOKUMENTTITEL_INPUT).first,
+        field=dialog.locator(
+            SkadeSelectors.DOKUMENTTITEL_INPUT
+        ).first,
         value=values["dokumenttitel"],
         field_name="dokumenttitel",
     )
+
     await _vaelg_forsendelsestype(
         page=page,
         dialog=dialog,
-        forsendelsestype=values["forsendelsestype"],
+        forsendelsestype=(
+            values["forsendelsestype"]
+        ),
         recorder=recorder,
     )
-    hoved_rows, faktisk_hoveddokument = (
-        await _aabn_og_vedhaeft_dokument(
-            page=page,
-            send_dialog=dialog,
-            knap_selector=SkadeSelectors.HOVEDDOKUMENT_KNAP,
-            dokument_navn=values["hoveddokument"],
-            dokumenttype="hoveddokument",
-            recorder=recorder,
-        )
+
+    (
+        hoved_rows,
+        faktisk_hoveddokument,
+    ) = await _aabn_og_vedhaeft_dokument(
+        page=page,
+        send_dialog=dialog,
+        knap_selector=(
+            SkadeSelectors.HOVEDDOKUMENT_KNAP
+        ),
+        dokument_navn=values["hoveddokument"],
+        dokumenttype="hoveddokument",
+        dokument_id=(
+            normalized_hoveddokument_id
+        ),
+        oprettet_af=(
+            normalized_hoveddokument_oprettet_af
+        ),
+        oprettet=(
+            normalized_hoveddokument_oprettet
+        ),
+        recorder=recorder,
     )
-    bilag_rows, faktisk_bilag = await _aabn_og_vedhaeft_dokument(
+
+    (
+        bilag_rows,
+        faktisk_bilag,
+    ) = await _aabn_og_vedhaeft_dokument(
         page=page,
         send_dialog=dialog,
         knap_selector=SkadeSelectors.BILAG_KNAP,
         dokument_navn=values["bilag"],
         dokumenttype="bilag",
+        dokument_id=normalized_bilag_id,
+        oprettet_af=(
+            normalized_bilag_oprettet_af
+        ),
+        oprettet=normalized_bilag_oprettet,
         recorder=recorder,
     )
+
     sendt = False
+
     if test:
         logger.info(
-            "Digital post er udfyldt i testtilstand. "
+            "Digital Post er udfyldt i testtilstand. "
             "Send-knappen blev ikke klikket."
         )
+
     else:
         await _klik_send_digital_post(
             page=page,
             dialog=dialog,
             recorder=recorder,
         )
+
         sendt = True
+
     return {
-        "dokumenttitel": values["dokumenttitel"],
-        "forsendelsestype": values["forsendelsestype"],
-        "hoveddokument": values["hoveddokument"],
+        "dokumenttitel": (
+            values["dokumenttitel"]
+        ),
+        "forsendelsestype": (
+            values["forsendelsestype"]
+        ),
+        "hoveddokument": (
+            values["hoveddokument"]
+        ),
         "bilag": values["bilag"],
-        "faktisk_hoveddokument": faktisk_hoveddokument,
+        "faktisk_hoveddokument": (
+            faktisk_hoveddokument
+        ),
         "faktisk_bilag": faktisk_bilag,
-        "hoveddokumentvaelger_rækker": hoved_rows,
-        "bilagsvaelger_rækker": bilag_rows,
+        "hoveddokumentvaelger_rækker": (
+            hoved_rows
+        ),
+        "bilagsvaelger_rækker": (
+            bilag_rows
+        ),
+        "hoveddokument_id": (
+            normalized_hoveddokument_id
+        ),
+        "bilag_id": normalized_bilag_id,
+        "hoveddokument_oprettet_af": (
+            normalized_hoveddokument_oprettet_af
+        ),
+        "bilag_oprettet_af": (
+            normalized_bilag_oprettet_af
+        ),
+        "hoveddokument_oprettet": (
+            normalized_hoveddokument_oprettet
+        ),
+        "bilag_oprettet": (
+            normalized_bilag_oprettet
+        ),
         "test": test,
         "sendt": sendt,
     }
 
+
+def _normaliser_valgfrit_dokument_id(
+    *,
+    value: int | None,
+    field_name: str,
+) -> int | None:
+    """Validerer et valgfrit positivt dokument-id.
+
+    Output:
+        Returnerer det validerede heltal eller None.
+    """
+    if value is None:
+        return None
+
+    if isinstance(value, bool):
+        raise TypeError(
+            f"{field_name} må ikke være boolsk."
+        )
+
+    if not isinstance(value, int):
+        raise TypeError(
+            f"{field_name} skal være et heltal "
+            "eller None. "
+            f"Modtog: {type(value).__name__}."
+        )
+
+    if value <= 0:
+        raise ValueError(
+            f"{field_name} skal være større "
+            "end 0. "
+            f"Modtog: {value}."
+        )
+
+    return value
+
+
+def _normaliser_valgfri_dokumenttekst(
+    *,
+    value: str | None,
+    field_name: str,
+) -> str | None:
+    """Validerer valgfri dokumentmetadata som tekst.
+
+    Output:
+        Returnerer normaliseret tekst eller None.
+    """
+    if value is None:
+        return None
+
+    if not isinstance(value, str):
+        raise TypeError(
+            f"{field_name} skal være tekst "
+            "eller None. "
+            f"Modtog: {type(value).__name__}."
+        )
+
+    normalized_value = " ".join(
+        value.strip().split()
+    )
+
+    if not normalized_value:
+        raise ValueError(
+            f"{field_name} må ikke være tom tekst."
+        )
+
+    return normalized_value
 
 @_med_recorder_fejlscreenshot("fejl_aabn_send_digital_post_dialog")
 async def _aabn_send_digital_post_dialog(
@@ -1120,6 +1361,9 @@ async def _vaelg_forsendelsestype(
 
 
 @_med_recorder_fejlscreenshot("fejl_vedhaeft_dokument")
+@_med_recorder_fejlscreenshot(
+    "fejl_vedhaeft_dokument"
+)
 async def _aabn_og_vedhaeft_dokument(
     *,
     page: Page,
@@ -1127,80 +1371,148 @@ async def _aabn_og_vedhaeft_dokument(
     knap_selector: str,
     dokument_navn: str,
     dokumenttype: str,
+    dokument_id: int | None = None,
+    oprettet_af: str | None = None,
+    oprettet: str | None = None,
     recorder: PlaywrightRunRecorder | None = None,
 ) -> tuple[list[str], str]:
     """Vælger, vedhæfter og kontrollerer et dokument."""
-    button = send_dialog.locator(knap_selector).first
-    await button.wait_for(state="visible", timeout=TIMEOUT_MS)
+    button = send_dialog.locator(
+        knap_selector
+    ).first
+
+    await button.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
     await button.scroll_into_view_if_needed()
+
     try:
-        await button.click(timeout=5_000)
+        await button.click(
+            timeout=5_000,
+        )
     except PlaywrightTimeoutError:
-        await button.click(force=True, timeout=5_000)
-    picker = page.locator(SkadeSelectors.DOKUMENTVAEGER).last
-    await picker.wait_for(state="visible", timeout=TIMEOUT_MS)
-    await page.wait_for_timeout(UI_WAIT_MS)
-    rows = await hent_dokumentnavne(dokumentvaelger=picker)
+        await button.click(
+            force=True,
+            timeout=5_000,
+        )
+
+    picker = page.locator(
+        SkadeSelectors.DOKUMENTVAEGER
+    ).last
+
+    await picker.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
+    await page.wait_for_timeout(
+        UI_WAIT_MS
+    )
+
+    rows = await hent_dokumentnavne(
+        dokumentvaelger=picker,
+    )
+
     faktisk_dokumentnavn = await marker_dokument(
         dokumentvaelger=picker,
         dokument_navn=dokument_navn,
+        dokument_id=dokument_id,
+        oprettet_af=oprettet_af,
+        oprettet=oprettet,
     )
+
     picker_dialog = picker.locator(
-        "xpath=ancestor::*[contains(@class, 'v-overlay__content')][1]"
+        "xpath=ancestor::*"
+        "[contains(@class, 'v-overlay__content')]"
+        "[1]"
     )
+
     attach_button = picker_dialog.locator(
         SkadeSelectors.VEDHAEFT_KNAP
     ).first
+
     if await attach_button.count() == 0:
-        attach_button = picker_dialog.get_by_role(
-            "button",
-            name="Vedhæft",
-            exact=True,
-        ).first
-    await attach_button.wait_for(state="visible", timeout=TIMEOUT_MS)
+        attach_button = (
+            picker_dialog.get_by_role(
+                "button",
+                name="Vedhæft",
+                exact=True,
+            ).first
+        )
+
+    await attach_button.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
     await attach_button.scroll_into_view_if_needed()
+
     if not await attach_button.is_enabled():
         raise RuntimeError(
-            f"Vedhæft for {dokumenttype} er ikke aktiveret."
+            f"Vedhæft for {dokumenttype} "
+            "er ikke aktiveret."
         )
+
     try:
-        await attach_button.click(timeout=3_000)
+        await attach_button.click(
+            timeout=3_000,
+        )
     except PlaywrightTimeoutError:
         try:
-            await attach_button.click(force=True, timeout=3_000)
+            await attach_button.click(
+                force=True,
+                timeout=3_000,
+            )
         except PlaywrightTimeoutError:
             await attach_button.evaluate(
                 "element => element.click()"
             )
+
     try:
-        await picker_dialog.wait_for(state="hidden", timeout=5_000)
+        await picker_dialog.wait_for(
+            state="hidden",
+            timeout=5_000,
+        )
     except PlaywrightTimeoutError:
         if await attach_button.is_visible():
             await attach_button.evaluate(
                 "element => element.click()"
             )
+
         await picker_dialog.wait_for(
             state="hidden",
             timeout=TIMEOUT_MS,
         )
+
     await page.locator(
         SkadeSelectors.SEND_DIGITAL_POST_TITEL
     ).last.wait_for(
         state="visible",
         timeout=TIMEOUT_MS,
     )
-    await page.wait_for_timeout(UI_WAIT_MS)
-    vedhaeftet_filnavn = await _kontroller_vedhaeftet_chip(
-        send_dialog=send_dialog,
-        forventet_filnavn=faktisk_dokumentnavn,
+
+    await page.wait_for_timeout(
+        UI_WAIT_MS
     )
+
+    vedhaeftet_filnavn = (
+        await _kontroller_vedhaeftet_chip(
+            send_dialog=send_dialog,
+            forventet_filnavn=(
+                faktisk_dokumentnavn
+            ),
+        )
+    )
+
     logger.info(
         "%s blev vedhæftet og bekræftet: %s.",
         dokumenttype.capitalize(),
         vedhaeftet_filnavn,
     )
-    return rows, vedhaeftet_filnavn
 
+    return rows, vedhaeftet_filnavn
 
 async def _kontroller_vedhaeftet_chip(
     *,
@@ -1283,6 +1595,9 @@ async def marker_dokument(
     *,
     dokumentvaelger: Locator,
     dokument_navn: str,
+    dokument_id: int | None = None,
+    oprettet_af: str | None = None,
+    oprettet: str | None = None,
 ) -> str:
     """Markér ét dokument og bekræft valgkontrollens synlige tilstand."""
     normalized_document_name = _normalize_required_text(
