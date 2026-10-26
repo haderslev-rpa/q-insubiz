@@ -10,14 +10,8 @@ from playwright.async_api import (
     APIRequestContext,
     Locator,
     Page,
-)
-from playwright.async_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
-
-from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Locator
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from q_haderslev_vbo.playwright.playwright_run_recorder import (
     PlaywrightRunRecorder,
@@ -86,10 +80,16 @@ def _med_recorder_fejlscreenshot(navn: str):
         return wrapper
     return decorator
 
+UPDATE_INCIDENT_FIELDS_ENDPOINT = (
+    "/IncidentHandling/UpdateIncidentFields"
+)
+EASY_NOTIFIER_CVR_FIELD = "easy.notifierCVRNumber"
+HADERSLEV_KOMMUNE_CVR_NUMMER = "29189757"
+MISSING_NOTIFIER_CVR_NUMBER = "MissingNotifierCVRNumber"
+
 SKADER_LISTE_ENDPOINT = "/ImportExport/ExportIncidents"
 GET_INCIDENT_BY_ID_ENDPOINT = "/IncidentHandling/GetIncidentById"
 GET_DIRECTORY_ENDPOINT = "/IncidentHandling/getDirectory"
-UPDATE_INCIDENT_FIELDS_ENDPOINT = "/IncidentHandling/UpdateIncidentFields"
 CREATE_COMMENT_ENDPOINT = "/IncidentHandling/CreateComment"
 VALIDATE_INCIDENT_FOR_SEND_TO_EASY_ENDPOINT = (
     "/IncidentHandling/ValidateIncidentForSendToEasy"
@@ -481,6 +481,248 @@ async def opdater_skade_status_fra_seneste_data(
         status=status,
     )
 
+def _er_manglende_anmelder_cvr_response(
+    *,
+    response: dict[str, Any],
+) -> bool:
+    """Returnerer True ved EASY-fejlen MissingNotifierCVRNumber."""
+    if not isinstance(response, dict):
+        return False
+    text_value = str(
+        response.get("text")
+        or response.get("message")
+        or response.get("error")
+        or ""
+    ).strip()
+    return text_value.casefold() == MISSING_NOTIFIER_CVR_NUMBER.casefold()
+
+
+async def opdater_easy_anmelder_cvr_nummer(
+    *,
+    api_client: InsubizApiClient,
+    skade_id: int | str,
+    cvr_nummer: str = HADERSLEV_KOMMUNE_CVR_NUMMER,
+) -> dict[str, Any]:
+    """Indsætter anmelders CVR-nummer på en skade.
+
+    Funktionen:
+
+    1. Henter skaden for at få seneste lastEditing.
+    2. Opdaterer feltet easy.notifierCVRNumber.
+    3. Henter skaden igen som efterkontrol.
+    4. Kalder EASY-valideringen igen.
+
+    Funktionen sender ikke skaden til EASY. Den returnerer resultatet
+    fra den efterfølgende EASY-validering, så den kaldende funktion
+    først kan forsøge afsendelsen igen, når opdateringen er accepteret.
+
+    Returnerer:
+        Dictionaryen fra ValidateIncidentForSendToEasy.
+    """
+    if api_client is None:
+        raise TypeError(
+            "api_client må ikke være None."
+        )
+
+    normalized_skade_id = _normalize_skade_id(
+        skade_id
+    )
+
+    if not isinstance(cvr_nummer, str):
+        raise TypeError(
+            "cvr_nummer skal være en tekstværdi. "
+            f"Modtog: {type(cvr_nummer).__name__}."
+        )
+
+    normalized_cvr_nummer = "".join(
+        character
+        for character in cvr_nummer.strip()
+        if character.isdigit()
+    )
+
+    if len(normalized_cvr_nummer) != 8:
+        raise ValueError(
+            "cvr_nummer skal indeholde præcis 8 cifre. "
+            f"Modtog en værdi med "
+            f"{len(normalized_cvr_nummer)} cifre."
+        )
+
+    # Hent altid skaden umiddelbart før opdateringen.
+    # lastEditing fungerer som versionskontrol i Insubiz.
+    incident_foer = await hent_skade_via_id(
+        api_client=api_client,
+        skade_id=normalized_skade_id,
+    )
+
+    last_editing_foer = incident_foer.get(
+        "lastEditing"
+    )
+
+    if (
+        not isinstance(last_editing_foer, str)
+        or not last_editing_foer.strip()
+    ):
+        raise RuntimeError(
+            "Skadesvaret mangler en gyldig lastEditing. "
+            "CVR-nummeret bliver derfor ikke opdateret. "
+            f"Skade-id: {normalized_skade_id}."
+        )
+
+    normalized_last_editing = (
+        last_editing_foer.strip()
+    )
+
+    payload = {
+        "recordId": normalized_skade_id,
+        "lastEditing": normalized_last_editing,
+        "Fields": [
+            {
+                "name": EASY_NOTIFIER_CVR_FIELD,
+                "value": normalized_cvr_nummer,
+                "IsDynamic": False,
+            }
+        ],
+    }
+
+    logger.warning(
+        "EASY-valideringen mangler anmelders CVR-nummer. "
+        "Opdaterer feltet i Insubiz. "
+        "Skade-id: %s. Felt: %s. CVR fundet: %s.",
+        normalized_skade_id,
+        EASY_NOTIFIER_CVR_FIELD,
+        bool(normalized_cvr_nummer),
+    )
+
+    try:
+        update_response = await api_client.post(
+            endpoint=UPDATE_INCIDENT_FIELDS_ENDPOINT,
+            json_body=payload,
+        )
+
+    except Exception as error:
+        logger.exception(
+            "Anmelders CVR-nummer kunne ikke opdateres "
+            "i Insubiz. Skade-id: %s.",
+            normalized_skade_id,
+        )
+
+        raise RuntimeError(
+            "Anmelders CVR-nummer kunne ikke opdateres "
+            "i Insubiz. "
+            f"Skade-id: {normalized_skade_id}. "
+            f"Felt: {EASY_NOTIFIER_CVR_FIELD}. "
+            "Underliggende fejl: "
+            f"{type(error).__name__}: {error}"
+        ) from error
+
+    logger.info(
+        "UpdateIncidentFields blev gennemført. "
+        "Skade-id: %s. Response: %r.",
+        normalized_skade_id,
+        update_response,
+    )
+
+    # Hent skaden igen. Det kontrollerer, at serveren fortsat
+    # kan levere skaden, og at versionsstemplet er blevet ændret.
+    incident_efter = await hent_skade_via_id(
+        api_client=api_client,
+        skade_id=normalized_skade_id,
+    )
+
+    last_editing_efter = incident_efter.get(
+        "lastEditing"
+    )
+
+    if (
+        not isinstance(last_editing_efter, str)
+        or not last_editing_efter.strip()
+    ):
+        raise RuntimeError(
+            "Skaden blev hentet efter CVR-opdateringen, "
+            "men skadesvaret mangler en gyldig lastEditing. "
+            f"Skade-id: {normalized_skade_id}. "
+            f"Update-response: {update_response!r}."
+        )
+
+    normalized_last_editing_efter = (
+        last_editing_efter.strip()
+    )
+
+    if (
+        normalized_last_editing_efter
+        == normalized_last_editing
+    ):
+        raise RuntimeError(
+            "UpdateIncidentFields returnerede uden transportfejl, "
+            "men skadens lastEditing blev ikke ændret. "
+            "CVR-opdateringen kan derfor ikke bekræftes. "
+            f"Skade-id: {normalized_skade_id}. "
+            f"lastEditing før: {normalized_last_editing!r}. "
+            f"lastEditing efter: "
+            f"{normalized_last_editing_efter!r}. "
+            f"Update-response: {update_response!r}."
+        )
+
+    logger.info(
+        "Anmelders CVR-opdatering blev bekræftet via "
+        "ændret lastEditing. "
+        "Skade-id: %s. "
+        "lastEditing før: %s. "
+        "lastEditing efter: %s.",
+        normalized_skade_id,
+        normalized_last_editing,
+        normalized_last_editing_efter,
+    )
+
+    # Dette er den vigtigste forretningsmæssige efterkontrol.
+    # Hvis MissingNotifierCVRNumber stadig returneres, rejser
+    # valideringsfunktionen en fejl, og der sendes ikke til EASY.
+    try:
+        validation_response = (
+            await valider_skade_foer_easy(
+                api_client=api_client,
+                skade_id=normalized_skade_id,
+            )
+        )
+
+    except Exception as error:
+        logger.exception(
+            "CVR-nummeret blev opdateret, men skaden "
+            "bestod ikke den efterfølgende EASY-validering. "
+            "Skade-id: %s.",
+            normalized_skade_id,
+        )
+
+        raise RuntimeError(
+            "Anmelders CVR-nummer blev opdateret i Insubiz, "
+            "men skaden bestod ikke den efterfølgende "
+            "EASY-validering. "
+            f"Skade-id: {normalized_skade_id}. "
+            "Underliggende fejl: "
+            f"{type(error).__name__}: {error}"
+        ) from error
+
+    if _er_manglende_anmelder_cvr_response(
+        response=validation_response,
+    ):
+        raise RuntimeError(
+            "Anmelders CVR-nummer blev opdateret, men "
+            "EASY-valideringen returnerer stadig "
+            f"{MISSING_NOTIFIER_CVR_NUMBER!r}. "
+            f"Skade-id: {normalized_skade_id}. "
+            f"Valideringsresponse: {validation_response!r}."
+        )
+
+    logger.info(
+        "Anmelders CVR-nummer blev opdateret, og skaden "
+        "bestod den efterfølgende EASY-validering. "
+        "Skade-id: %s. Valideringsresponse: %r.",
+        normalized_skade_id,
+        validation_response,
+    )
+
+    return validation_response
+
 
 async def send_skade_til_easy(
     api_client: InsubizApiClient,
@@ -536,6 +778,22 @@ async def send_skade_til_easy(
         api_client=api_client,
         skade_id=normalized_skade_id,
     )
+
+    if _er_manglende_anmelder_cvr_response(
+        response=validation_response,
+    ):
+        logger.warning(
+            "EASY-valideringen returnerede %s. "
+            "Indsætter Haderslev Kommunes CVR-nummer og "
+            "validerer skaden igen. Skade-id: %s.",
+            MISSING_NOTIFIER_CVR_NUMBER,
+            normalized_skade_id,
+        )
+        validation_response = await opdater_easy_anmelder_cvr_nummer(
+            api_client=api_client,
+            skade_id=normalized_skade_id,
+        )
+
     logger.info(
         "EASY-valideringen blev accepteret. Skade-id: %s. Response: %r.",
         normalized_skade_id,
@@ -939,9 +1197,6 @@ async def download_easy_rapport_og_gem_i_mappe(
 
 
 @_med_recorder_fejlscreenshot("fejl_send_digital_post")
-@_med_recorder_fejlscreenshot(
-    "fejl_send_digital_post"
-)
 async def send_digital_post(
     page: Page,
     *,
@@ -1361,9 +1616,6 @@ async def _vaelg_forsendelsestype(
 
 
 @_med_recorder_fejlscreenshot("fejl_vedhaeft_dokument")
-@_med_recorder_fejlscreenshot(
-    "fejl_vedhaeft_dokument"
-)
 async def _aabn_og_vedhaeft_dokument(
     *,
     page: Page,
@@ -2330,6 +2582,12 @@ def _validate_easy_validation_response(
         or ""
     ).strip()
     normalized_text = text.casefold()
+
+    # Denne konkrete fejl håndteres én gang i send_skade_til_easy,
+    # hvor CVR-feltet opdateres og valideringen gentages.
+    if normalized_text == MISSING_NOTIFIER_CVR_NUMBER.casefold():
+        return
+
     if explicit_validity is False or value is False:
         raise RuntimeError(
             "EASY-valideringen afviste skaden. "
@@ -2518,6 +2776,10 @@ def _validate_list_parameters(
 
 __all__ = [
     "CREATE_COMMENT_ENDPOINT",
+    "EASY_NOTIFIER_CVR_FIELD",
+    "HADERSLEV_KOMMUNE_CVR_NUMMER",
+    "MISSING_NOTIFIER_CVR_NUMBER",
+    "UPDATE_INCIDENT_FIELDS_ENDPOINT",
     "EASY_STATUS_AFSENDT_AFVENTER",
     "EASY_STATUS_GODKENDT",
     "SKADER_LISTE",
@@ -2530,6 +2792,7 @@ __all__ = [
     "hent_skadens_dokumenter",
     "klik_paa_skade",
     "marker_dokument",
+    "opdater_easy_anmelder_cvr_nummer",
     "opdater_skade_status",
     "opdater_skade_status_fra_seneste_data",
     "opret_dokument_fra_skabelon",
@@ -2539,3 +2802,4 @@ __all__ = [
     "vaelg_dokumentskabelon",
     "valider_skade_foer_easy",
 ]
+
