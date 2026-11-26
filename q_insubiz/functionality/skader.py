@@ -29,6 +29,26 @@ from q_insubiz.utils import (
 
 logger = logging.getLogger(__name__)
 
+
+class EasyValideringsFejl(RuntimeError):
+    """En skade blev afvist af Insubiz' EASY-validering.
+
+    Skaden er ikke sendt til EASY. Fejlen er en forretnings-/datafejl,
+    ikke en fejl i browseren eller API-sessionen.
+    """
+
+    def __init__(self, *, skade_id: int, value: Any, text: str) -> None:
+        self.skade_id = skade_id
+        self.value = value
+        self.text = text
+        super().__init__(
+            "EASY-valideringen afviste skaden. "
+            f"Skade-id: {skade_id}. "
+            f"Valideringskode: {value!r}. "
+            f"Validering: {text!r}. "
+            "SendIncidentToEasy blev ikke kaldt."
+        )
+
 TIMEOUT_MS = 15_000
 UI_WAIT_MS = 1_500
 
@@ -793,6 +813,19 @@ async def send_skade_til_easy(
             api_client=api_client,
             skade_id=normalized_skade_id,
         )
+
+    # CVR-reparationen kan have returneret en ny valideringsfejl.
+    # Der må aldrig sendes, hvis valideringen fortsat afviser skaden.
+    if _er_manglende_anmelder_cvr_response(response=validation_response):
+        raise EasyValideringsFejl(
+            skade_id=normalized_skade_id,
+            value=validation_response.get("value"),
+            text=str(validation_response.get("text") or MISSING_NOTIFIER_CVR_NUMBER),
+        )
+    _validate_easy_validation_response(
+        response=validation_response,
+        skade_id=normalized_skade_id,
+    )
 
     logger.info(
         "EASY-valideringen blev accepteret. Skade-id: %s. Response: %r.",
@@ -2583,6 +2616,23 @@ def _validate_easy_validation_response(
     ).strip()
     normalized_text = text.casefold()
 
+    # Insubiz returnerer HTTP 200, selv når valideringen fejler.
+    # 518 og 61 er observerede afvisninger og må ikke nå sendekaldet.
+    # Kode 60 bevares som specialtilfælde, fordi eksisterende kode
+    # forsøger at reparere anmelders CVR-nummer én gang.
+    if (
+        value in (518, 61, "518", "61")
+        or normalized_text in {
+            "missingeasyclaimpartjob",
+            "mangler produktionsnummer (under arbejdsgiver)",
+        }
+    ):
+        raise EasyValideringsFejl(
+            skade_id=skade_id,
+            value=value,
+            text=text,
+        )
+
     # Denne konkrete fejl håndteres én gang i send_skade_til_easy,
     # hvor CVR-feltet opdateres og valideringen gentages.
     if normalized_text == MISSING_NOTIFIER_CVR_NUMBER.casefold():
@@ -2802,4 +2852,3 @@ __all__ = [
     "vaelg_dokumentskabelon",
     "valider_skade_foer_easy",
 ]
-
