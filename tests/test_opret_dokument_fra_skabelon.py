@@ -16,7 +16,7 @@ from q_insubiz.functionality.skader import (
     gem_dokument_fra_skabelon,
     klik_paa_skade,
     opret_dokument_fra_skabelon,
-    vaelg_dokumentskabelon,
+    vaelg_docx_format,
 )
 from q_insubiz.utils import (
     normalize_positive_id,
@@ -31,7 +31,7 @@ HEADLESS = False
 
 BASE_URL = "https://start.insubiz.dk"
 
-SKADE_ID: int | str = 2491803
+SKADE_ID: int | str = 2508658
 
 SKABELON_NAVN = "Robot - Henlæggelsesbrev"
 
@@ -151,22 +151,37 @@ async def opret_dokument(
     page: Page,
     skabelon_navn: str,
 ) -> str:
-    """Åbner dialogen, vælger skabelonen og gemmer dokumentet."""
-    dialog: Locator = await opret_dokument_fra_skabelon(
-        page=page,
-    )
+    """Vælger skabelon og DOCX, og gemmer dokumentet."""
+    dialog: Locator = await opret_dokument_fra_skabelon(page=page)
 
-    valgt_skabelon = await vaelg_dokumentskabelon(
-        page=page,
-        dialog=dialog,
-        skabelon_navn=skabelon_navn,
+    skabelon_dropdown = dialog.locator(
+        'input[role="combobox"][type="text"]:not([inputmode="none"])'
     )
+    antal = await skabelon_dropdown.count()
+    if antal != 1:
+        raise RuntimeError(f"Forventede én skabelon-dropdown, fandt {antal}.")
+    await skabelon_dropdown.wait_for(state="visible", timeout=15_000)
+    await skabelon_dropdown.click()
+    menu_id = await skabelon_dropdown.get_attribute("aria-controls")
+    if not menu_id:
+        raise RuntimeError("Skabelon-dropdownen mangler aria-controls.")
+    menu = page.locator(f'[id="{menu_id}"]')
+    await menu.wait_for(state="visible", timeout=15_000)
+    valgmuligheder = menu.get_by_role("option").filter(has_text=skabelon_navn)
+    antal_valg = await valgmuligheder.count()
+    if antal_valg != 1:
+        raise RuntimeError(
+            f"Skabelonen {skabelon_navn!r} kunne ikke vælges entydigt. "
+            f"Antal match: {antal_valg}."
+        )
+    await valgmuligheder.click()
 
-    await gem_dokument_fra_skabelon(
-        page=page,
-        dialog=dialog,
-    )
+    # Vent på, at skabelonmenuen lukker efter valget.
+    await menu.wait_for(state="hidden", timeout=15_000)
+    valgt_skabelon = skabelon_navn
 
+    await vaelg_docx_format(page=page, dialog=dialog)
+    await gem_dokument_fra_skabelon(page=page, dialog=dialog)
     return valgt_skabelon
 
 

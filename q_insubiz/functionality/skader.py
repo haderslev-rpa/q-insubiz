@@ -1133,42 +1133,39 @@ async def vaelg_dokumentskabelon(
         name="skabelon_navn",
         value=skabelon_navn,
     )
-    dropdown = dialog.locator(SkadeSelectors.SKABELON_DROPDOWN).first
+
+    # Find skabelonfeltet, ikke DOCX-formatfeltet.
+    dropdown = dialog.locator(
+        'input[role="combobox"][type="text"]:not([inputmode="none"])'
+    )
+    antal_dropdowns = await dropdown.count()
+    if antal_dropdowns != 1:
+        raise RuntimeError(
+            "Skabelon-dropdownen kunne ikke findes entydigt. "
+            f"Antal fundne dropdowns: {antal_dropdowns}."
+        )
     await dropdown.wait_for(state="visible", timeout=TIMEOUT_MS)
-    await dropdown.click(force=True)
-    try:
-        await page.wait_for_function(
-            "element => element.getAttribute('aria-expanded') === 'true'",
-            arg=await dropdown.element_handle(),
-            timeout=5_000,
-        )
-    except PlaywrightTimeoutError:
-        await dropdown.focus()
-        await dropdown.press("ArrowDown")
-    await page.wait_for_timeout(UI_WAIT_MS)
-    exact_name = re.compile(
-        rf"^\s*{re.escape(normalized_name)}\s*$",
-        re.IGNORECASE,
+    await dropdown.click()
+
+    menu_id = await dropdown.get_attribute("aria-controls")
+    if not menu_id:
+        raise RuntimeError("Skabelon-dropdownen mangler aria-controls.")
+    menu = page.locator(f'[id="{menu_id}"]')
+    await menu.wait_for(state="visible", timeout=TIMEOUT_MS)
+
+    valgmuligheder = menu.get_by_role("option").filter(
+        has_text=normalized_name
     )
-    option = (
-        page.locator(SkadeSelectors.SKABELON_VALG)
-        .filter(has_text=exact_name)
-        .last
-    )
-    await option.wait_for(state="visible", timeout=TIMEOUT_MS)
-    await option.scroll_into_view_if_needed()
-    await option.click()
-    await page.wait_for_timeout(UI_WAIT_MS)
-    selection = dialog.locator(SkadeSelectors.VALGT_SKABELON).first
-    await selection.wait_for(state="visible", timeout=TIMEOUT_MS)
-    selected_text = (await selection.inner_text()).strip()
-    if normalized_name.casefold() not in selected_text.casefold():
-        raise AssertionError(
-            "Skabelonen blev ikke valgt korrekt. "
-            f"Forventede: {normalized_name!r}. "
-            f"Valgt: {selected_text!r}."
+    antal_valg = await valgmuligheder.count()
+    if antal_valg != 1:
+        raise RuntimeError(
+            f"Skabelonen {normalized_name!r} kunne ikke vælges entydigt. "
+            f"Antal match: {antal_valg}."
         )
-    return selected_text
+    await valgmuligheder.click()
+    await menu.wait_for(state="hidden", timeout=TIMEOUT_MS)
+    logger.info("Dokumentskabelonen blev valgt. Skabelon: %s.", normalized_name)
+    return normalized_name
 
 
 @_med_recorder_fejlscreenshot("fejl_vaelg_docx_format")
@@ -1178,14 +1175,18 @@ async def vaelg_docx_format(
     *,
     recorder: PlaywrightRunRecorder | None = None,
 ) -> None:
-    """Vælger DOCX som filformat i dokumentdialogen.
+    """Vælger og kontrollerer DOCX som dokumentformat.
 
-    Returnerer None, når DOCX er valgt og kontrolleret.
-    Gemmer ikke dokumentet.
+    Funktionen ændrer kun dokumentformatet.
+    Den vælger ikke dokumentskabelon og gemmer ikke dokumentet.
+
+    Returnerer None, når DOCX er valgt og verificeret.
     """
 
-    # Find filformat-dropdownen via dens skjulte select.
-    # Undgår dynamiske Vuetify-id'er som input-v-636.
+    # --------------------------------------------------
+    # FIND FILFORMAT-DROPDOWN
+    # --------------------------------------------------
+
     format_felt = dialog.locator(
         'div.v-field__input:has(select option[value="docx"])'
     ).first
@@ -1196,7 +1197,7 @@ async def vaelg_docx_format(
     )
 
     dropdown = format_felt.locator(
-        'input[role="combobox"]'
+        'input[role="combobox"][inputmode="none"]'
     ).first
 
     await dropdown.wait_for(
@@ -1204,7 +1205,10 @@ async def vaelg_docx_format(
         timeout=TIMEOUT_MS,
     )
 
-    # Kontroller om DOCX allerede er valgt.
+    # --------------------------------------------------
+    # KONTROLLER OM DOCX ALLEREDE ER VALGT
+    # --------------------------------------------------
+
     valgt_format = format_felt.locator(
         ".v-select__selection"
     ).first
@@ -1224,19 +1228,25 @@ async def vaelg_docx_format(
         )
         return
 
-    # Åbn dropdownen.
-    await dropdown.click()
+    # --------------------------------------------------
+    # FIND MENUENS ID
+    # --------------------------------------------------
 
-    # Find menuen via dropdownens aria-controls.
     menu_id = await dropdown.get_attribute(
         "aria-controls"
     )
 
     if not menu_id:
         raise RuntimeError(
-            "DOCX-dropdownen mangler aria-controls. "
-            "Den tilhørende menu kan ikke identificeres."
+            "Filformat-dropdownen mangler aria-controls. "
+            "DOCX-menuen kan ikke identificeres."
         )
+
+# --------------------------------------------------
+# ÅBN DROPDOWN
+# --------------------------------------------------
+
+    await format_felt.click()
 
     menu = page.locator(
         f'[id="{menu_id}"]'
@@ -1247,38 +1257,43 @@ async def vaelg_docx_format(
         timeout=TIMEOUT_MS,
     )
 
-    # Vælg DOCX i den tilhørende menu.
-    docx_valg = menu.locator(
-        ".v-list-item"
-    ).filter(
-        has_text="DOCX"
-    ).first
+    # --------------------------------------------------
+    # FIND DOCX I MENUEN
+    # --------------------------------------------------
+
+    docx_valg = menu.get_by_role(
+        "option",
+        name="DOCX",
+        exact=True,
+    )
 
     await docx_valg.wait_for(
         state="visible",
         timeout=TIMEOUT_MS,
     )
 
+    # --------------------------------------------------
+    # VÆLG DOCX
+    # --------------------------------------------------
+
     await docx_valg.click()
 
-    # Kontroller det faktiske valgte format.
-    await valgt_format.wait_for(
-        state="visible",
-        timeout=TIMEOUT_MS,
-    )
+    # --------------------------------------------------
+    # KONTROLLER AT DOCX ER VALGT
+    # --------------------------------------------------
 
     await page.wait_for_function(
-        """element =>
-            element.textContent.trim().toUpperCase() === 'DOCX'
-        """,
+        """element => {
+            const text = element.textContent.trim().toUpperCase();
+            return text === "DOCX";
+        }""",
         arg=await valgt_format.element_handle(),
         timeout=TIMEOUT_MS,
     )
 
     logger.info(
-        "Dokumentformatet blev ændret til DOCX."
+        "Dokumentformatet blev ændret til DOCX og verificeret."
     )
-
 
 
 @_med_recorder_fejlscreenshot("fejl_gem_dokument_fra_skabelon")
@@ -3001,5 +3016,6 @@ __all__ = [
     "send_digital_post",
     "send_skade_til_easy",
     "vaelg_dokumentskabelon",
+    "vaelg_docx_format",
     "valider_skade_foer_easy",
 ]
