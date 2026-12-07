@@ -35,9 +35,7 @@ class SkadeSelectors:
         'div.v-card-title.bg-primary.text-white:has-text("Opret dokument fra skabelon")'
     )
 
-    SKABELON_DROPDOWN = (
-        'div.v-field__input:has(select option[value$=".docx"]) input[role="combobox"]'
-    )
+    SKABELON_DROPDOWN = 'input[role="combobox"][type="text"]'
 
     AABEN_SKABELON_MENU = ".v-overlay--active .v-list"
 

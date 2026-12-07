@@ -1052,32 +1052,73 @@ async def klik_paa_skade(
     await page.wait_for_timeout(UI_WAIT_MS)
 
 
+
+
 @_med_recorder_fejlscreenshot("fejl_opret_dokument_fra_skabelon")
+
 async def opret_dokument_fra_skabelon(
     page: Page,
     *,
     recorder: PlaywrightRunRecorder | None = None,
 ) -> Locator:
     """Åbner og returnerer dokumentdialogen."""
-    button = page.locator(SkadeSelectors.aabn_dokumentdialog).first
-    await button.wait_for(state="visible", timeout=TIMEOUT_MS)
+
+    button = page.locator(
+        SkadeSelectors.aabn_dokumentdialog
+    ).first
+
+    await button.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
     if not await button.is_enabled():
         raise RuntimeError(
             "Knappen Opret dokument fra skabelon er ikke aktiveret."
         )
+
     await button.scroll_into_view_if_needed()
     await button.click()
-    title = page.locator(SkadeSelectors.DOKUMENT_DIALOG_TITEL).last
-    await title.wait_for(state="visible", timeout=TIMEOUT_MS)
-    dialog = title.locator(
-        "xpath=ancestor::*[contains(@class, 'v-overlay__content')][1]"
-    )
-    await dialog.wait_for(state="visible", timeout=TIMEOUT_MS)
-    dropdown = dialog.locator(SkadeSelectors.SKABELON_DROPDOWN).first
-    await dropdown.wait_for(state="visible", timeout=TIMEOUT_MS)
-    await page.wait_for_timeout(UI_WAIT_MS)
-    return dialog
 
+    title = page.locator(
+        SkadeSelectors.DOKUMENT_DIALOG_TITEL
+    ).last
+
+    await title.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
+    dialog = title.locator(
+        "xpath=ancestor::*"
+        "[contains(@class, 'v-overlay__content')]"
+        "[1]"
+    )
+
+    await dialog.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
+    # Find dropdownen ud fra den aktuelle HTML.
+    # Brug ikke det dynamiske Vuetify-id input-v-547.
+    dropdown = dialog.locator(
+        'input[role="combobox"][type="text"]'
+    ).first
+
+    await dropdown.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
+    logger.info(
+        "Dialogen Opret dokument fra skabelon blev åbnet. "
+        "Skabelon-dropdownen er synlig."
+    )
+
+    await page.wait_for_timeout(UI_WAIT_MS)
+
+    return dialog
 
 @_med_recorder_fejlscreenshot("fejl_vaelg_dokumentskabelon")
 async def vaelg_dokumentskabelon(
