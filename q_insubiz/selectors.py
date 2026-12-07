@@ -77,7 +77,7 @@ class SkadeSelectors:
     # Send Digital Post
     # --------------------------------------------------
     SEND_DIGITAL_POST_KNAP = (
-        'button[aria-haspopup="dialog"]:has(svg path[d^="M17,4H7A5,5"])'
+        'button:has(svg path[d^="M17,4H7A5,5"])'
     )
 
     SEND_DIGITAL_POST_TITEL = (
