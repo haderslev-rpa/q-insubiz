@@ -1171,6 +1171,116 @@ async def vaelg_dokumentskabelon(
     return selected_text
 
 
+@_med_recorder_fejlscreenshot("fejl_vaelg_docx_format")
+async def vaelg_docx_format(
+    page: Page,
+    dialog: Locator,
+    *,
+    recorder: PlaywrightRunRecorder | None = None,
+) -> None:
+    """Vælger DOCX som filformat i dokumentdialogen.
+
+    Returnerer None, når DOCX er valgt og kontrolleret.
+    Gemmer ikke dokumentet.
+    """
+
+    # Find filformat-dropdownen via dens skjulte select.
+    # Undgår dynamiske Vuetify-id'er som input-v-636.
+    format_felt = dialog.locator(
+        'div.v-field__input:has(select option[value="docx"])'
+    ).first
+
+    await format_felt.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
+    dropdown = format_felt.locator(
+        'input[role="combobox"]'
+    ).first
+
+    await dropdown.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
+    # Kontroller om DOCX allerede er valgt.
+    valgt_format = format_felt.locator(
+        ".v-select__selection"
+    ).first
+
+    await valgt_format.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
+    aktuelt_format = (
+        await valgt_format.inner_text()
+    ).strip()
+
+    if aktuelt_format.casefold() == "docx":
+        logger.info(
+            "DOCX er allerede valgt som dokumentformat."
+        )
+        return
+
+    # Åbn dropdownen.
+    await dropdown.click()
+
+    # Find menuen via dropdownens aria-controls.
+    menu_id = await dropdown.get_attribute(
+        "aria-controls"
+    )
+
+    if not menu_id:
+        raise RuntimeError(
+            "DOCX-dropdownen mangler aria-controls. "
+            "Den tilhørende menu kan ikke identificeres."
+        )
+
+    menu = page.locator(
+        f'[id="{menu_id}"]'
+    )
+
+    await menu.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
+    # Vælg DOCX i den tilhørende menu.
+    docx_valg = menu.locator(
+        ".v-list-item"
+    ).filter(
+        has_text="DOCX"
+    ).first
+
+    await docx_valg.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
+    await docx_valg.click()
+
+    # Kontroller det faktiske valgte format.
+    await valgt_format.wait_for(
+        state="visible",
+        timeout=TIMEOUT_MS,
+    )
+
+    await page.wait_for_function(
+        """element =>
+            element.textContent.trim().toUpperCase() === 'DOCX'
+        """,
+        arg=await valgt_format.element_handle(),
+        timeout=TIMEOUT_MS,
+    )
+
+    logger.info(
+        "Dokumentformatet blev ændret til DOCX."
+    )
+
+
+
 @_med_recorder_fejlscreenshot("fejl_gem_dokument_fra_skabelon")
 async def gem_dokument_fra_skabelon(
     page: Page,

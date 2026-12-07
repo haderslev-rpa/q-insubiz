@@ -35,15 +35,20 @@ class SkadeSelectors:
         'div.v-card-title.bg-primary.text-white:has-text("Opret dokument fra skabelon")'
     )
 
-    SKABELON_DROPDOWN = 'input[role="combobox"][type="text"]'
+    SKABELON_DROPDOWN = (
+        'div.v-field__input:has(select option[value="docx"]) '
+        'input[role="combobox"]'
+    )
+
+    VALGT_SKABELON = (
+        'div.v-field__input:has(select option[value="docx"]) '
+        '.v-select__selection'
+    )
 
     AABEN_SKABELON_MENU = ".v-overlay--active .v-list"
 
     SKABELON_VALG = ".v-overlay--active .v-list-item"
 
-    VALGT_SKABELON = (
-        'div.v-field__input:has(select option[value$=".docx"]) .v-select__selection'
-    )
 
     GEM_DOKUMENT_KNAP = 'button.main-btn:has(svg path[d^="M17 3H5"]):has-text("Gem")'
 
